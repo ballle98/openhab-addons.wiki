@@ -80,6 +80,9 @@ test -r /dev/kvm -a -w /dev/kvm && echo "KVM is available"
 test -r /dev/net/tun -a -w /dev/net/tun && echo "TUN/TAP is available"
 ```
 
+Use `sg kvm` to start a shell with the new group membership if restarting the
+WSL shell is inconvenient.
+
 If KVM cannot be enabled, QEMU can run without `-enable-kvm` and `-cpu host`, but software emulation is significantly slower.
 
 ## Download OpenWrt
@@ -93,7 +96,13 @@ cd "$HOME/openwrt-qemu"
 curl -fLO https://downloads.openwrt.org/releases/24.10.8/targets/x86/64/openwrt-24.10.8-x86-64-generic-ext4-combined.img.gz
 echo '23872c64fdb66d0765e0d17f71453a66e7a91e9ecb10606d5f738e6d166e14ae  openwrt-24.10.8-x86-64-generic-ext4-combined.img.gz' | sha256sum -c -
 gzip -dk openwrt-24.10.8-x86-64-generic-ext4-combined.img.gz
+qemu-img info openwrt-24.10.8-x86-64-generic-ext4-combined.img
 ```
+
+GNU gzip may print `decompression OK, trailing garbage ignored` and return
+status 2 for this image. It still writes the complete raw image. Continue only
+after the checksum passes and `qemu-img info` identifies the output as a raw
+disk image.
 
 Keep the downloaded raw image unchanged and create a disposable copy-on-write overlay:
 
@@ -118,6 +127,27 @@ sudo ip link set br-openwrt up
 sudo ip tuntap add dev tap-openwrt mode tap user "$USER"
 sudo ip link set tap-openwrt master br-openwrt
 sudo ip link set tap-openwrt up
+```
+
+Docker commonly changes the host `FORWARD` policy to `DROP`. With bridge
+netfilter enabled, that can silently discard DHCP broadcasts between the veth
+clients and the TAP interface. If Docker's `DOCKER-USER` chain exists, allow
+traffic only within this isolated bridge:
+
+```bash
+if sudo iptables -S DOCKER-USER >/dev/null 2>&1; then
+  sudo iptables -C DOCKER-USER -i br-openwrt -o br-openwrt -j ACCEPT \
+    2>/dev/null || \
+    sudo iptables -I DOCKER-USER 1 \
+      -i br-openwrt -o br-openwrt -j ACCEPT
+fi
+
+if sudo ip6tables -S DOCKER-USER >/dev/null 2>&1; then
+  sudo ip6tables -C DOCKER-USER -i br-openwrt -o br-openwrt -j ACCEPT \
+    2>/dev/null || \
+    sudo ip6tables -I DOCKER-USER 1 \
+      -i br-openwrt -o br-openwrt -j ACCEPT
+fi
 ```
 
 ## Start OpenWrt
@@ -167,6 +197,16 @@ ssh-copy-id root@192.168.77.1
 ssh root@192.168.77.1
 ```
 
+After key authentication works, disable password authentication:
+
+```bash
+ssh root@192.168.77.1 \
+  "uci set dropbear.@dropbear[0].PasswordAuth='off'; \
+   uci set dropbear.@dropbear[0].RootPasswordAuth='off'; \
+   uci commit dropbear; /etc/init.d/dropbear restart"
+ssh -o BatchMode=yes root@192.168.77.1 true
+```
+
 Exit QEMU with <kbd>Ctrl</kbd>+<kbd>A</kbd>, then <kbd>X</kbd>.
 
 ## Simulate home-network clients
@@ -186,7 +226,13 @@ sudo ip netns exec client1 ip link set eth0 address 02:00:00:00:01:01
 sudo ip netns exec client1 ip link set eth0 up
 sudo ip netns exec client1 udhcpc -i eth0 -x hostname:client1 -q -n
 sudo ip netns exec client1 ping -c 3 192.168.77.1
+sudo ip netns exec client1 curl --max-time 12 --head http://1.1.1.1
 ```
+
+The HTTP request confirms that OpenWrt forwards and masquerades client TCP
+traffic through QEMU's user-mode WAN. Public ICMP ping from a LAN client may
+fail because QEMU user-mode networking does not forward every ICMP case; that
+does not by itself indicate a broken OpenWrt forwarding path.
 
 Inspect its state:
 
@@ -259,9 +305,9 @@ Create `runtime/conf/things/openwrt-validation.things`:
 
 ```java
 Bridge ddwrt:network:qemu "QEMU OpenWrt Lab" [
-  hostnames="192.168.77.1",
-  user="root",
-  refreshInterval=10
+    hostnames="192.168.77.1",
+    user="root",
+    refreshInterval=10
 ]
 ```
 
@@ -299,6 +345,10 @@ Stop QEMU before removing its TAP interface:
 
 ```bash
 sudo ip netns delete client1 2>/dev/null || true
+sudo iptables -D DOCKER-USER -i br-openwrt -o br-openwrt -j ACCEPT \
+  2>/dev/null || true
+sudo ip6tables -D DOCKER-USER -i br-openwrt -o br-openwrt -j ACCEPT \
+  2>/dev/null || true
 sudo ip link delete tap-openwrt 2>/dev/null || true
 sudo ip link delete br-openwrt 2>/dev/null || true
 ```
