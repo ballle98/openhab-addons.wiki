@@ -1,0 +1,281 @@
+# Ubuntu Development Machine
+
+This guide sets up an Ubuntu workstation that can build, test, and debug openHAB
+add-ons - the DD-WRT binding is the worked example - and drive the work with AI coding
+agents.
+
+Verified on Ubuntu 26.04.1 LTS (Resolute Raccoon), x86-64, November 2026.
+
+## What you end up with
+
+- JDK 21 and a working Maven wrapper in both `openhab-addons` and `openhab-distro`
+- A sibling checkout layout that the VS Code workspace files require
+- The dotfiles workspace: build, run, and debug tasks for a binding
+- An agent setup that reads durable context per workspace instead of re-deriving it
+  every session
+
+## 1. Toolchain
+
+Only a JDK is strictly required. Maven comes from each repository's own wrapper, which
+downloads its distribution on first use.
+
+```
+sudo apt-get update
+sudo apt-get install -y openjdk-21-jdk-headless unzip
+```
+
+`unzip` is easy to miss: the Maven wrapper needs it to unpack the distribution, and
+some Ubuntu images do not ship it. A missing `unzip` is also what produces the
+misleading wrapper error described in section 4.
+
+Verify:
+
+```
+java -version        # openjdk 21.0.x
+javac -version
+```
+
+`openhab-addons` sets `oh.java.version` and `maven.compiler.release` to 21 in the root
+`pom.xml`. Do not substitute a newer default JDK just because it is available; the
+build plugins lag behind. The `j17` profile is the only supported fallback.
+
+Export `JAVA_HOME`, and persist it in a host-local shell fragment:
+
+```
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+export PATH="$JAVA_HOME/bin:$PATH"
+```
+
+`openhab-distro/mvnw` refuses to start without `JAVA_HOME`, even when `java` is on
+`PATH`.
+
+## 2. Checkout layout
+
+The VS Code workspace files reference repositories by relative path
+(`../../../openhab-addons/...`), so they must be siblings under `~/git`:
+
+```
+mkdir -p ~/git && cd ~/git
+git clone https://github.com/openhab/openhab-addons.git
+git clone https://github.com/openhab/openhab-distro.git
+git clone https://github.com/ballle98/dotfiles.git
+```
+
+A partial clone keeps the initial download manageable while preserving history:
+
+```
+git clone --filter=blob:none https://github.com/openhab/openhab-addons.git
+```
+
+## 3. The dotfiles workspace
+
+The dotfiles repository carries the editor workspaces, build tasks, and per-workspace
+agent context:
+
+- `vscode/workspaces/*.code-workspace` - multi-root workspaces, one per product area
+- `agents/<workspace>/AGENTS.md` - durable host and build context, plus `handoffs/`
+- `shell/bashrc.d/` - ordered bash fragments, with `99-local.sh` as the untracked
+  escape hatch for host-specific settings
+- `bin/` - helper scripts that operate on the sibling checkouts
+
+Install the shell config once:
+
+```
+cd ~/git/dotfiles
+[ -e ~/.bashrc.pre-dotfiles ] || cp ~/.bashrc ~/.bashrc.pre-dotfiles
+ln -sf "$PWD/shell/bashrc" ~/.bashrc
+cp shell/bashrc.d/99-local.sh.example shell/bashrc.d/99-local.sh
+```
+
+`99-local.sh` is gitignored. Keep `JAVA_HOME`, hostnames, and tokens there, never in a
+tracked fragment.
+
+Open the DD-WRT workspace:
+
+```
+code ~/git/dotfiles/vscode/workspaces/org.openhab.binding.ddwrt.code-workspace
+```
+
+For the DD-WRT binding the workspace defines:
+
+| Task | What it runs |
+| --- | --- |
+| `Maven Install` (default build) | `./mvnw install -fae -Dmaven.compiler.failOnError=false -pl :org.openhab.binding.ddwrt` |
+| `Maven clean install` | the same with `clean` |
+| `Maven Install kar` | `install karaf:kar -DskipTests -DskipChecks` |
+| `Maven CI Verify` | `clean verify -B -T 1.5C -U -am -amd`, BOM/index modules included, features/karaf excluded |
+| `mvn Spotless (Fix codestyle)` | `spotless:apply` |
+| `Maven app run` / `Maven app clean run` | `bnd-run:run` against `openhab-distro/launch/app` |
+| `Maven app debug` | `-D-runjdb=10001 bnd-run:run`, then waits on `localhost:10001` |
+| `Attach to openHAB` (launch config) | attaches the debugger to `localhost:10001` |
+| `reset userdata` | deletes `openhab-distro/launch/app/runtime/userdata/*` |
+
+Two task defects are worth knowing before trusting them:
+
+- `Maven skip checks install` runs from the `openhab-addons` root but passes
+  `-f ../../pom.xml`, which resolves to `~/pom.xml`. Drop the `-f`.
+- `Export full git diff with timestamp` diffs against `git merge-base @{u} HEAD`, so
+  the branch needs an upstream, and it writes the dump into the `openhab-addons` root.
+
+## 4. Build and test a binding
+
+Run from the `openhab-addons` root, never from inside the bundle directory:
+
+```
+./mvnw install -pl :org.openhab.binding.ddwrt -DskipChecks
+./mvnw test   -pl :org.openhab.binding.ddwrt
+```
+
+`-DskipChecks` skips static code analysis and license checks while iterating. Before a
+pull request, run the full set:
+
+```
+./mvnw clean install -pl :org.openhab.binding.ddwrt
+```
+
+The code analysis report lands in
+`bundles/org.openhab.binding.ddwrt/target/code-analysis/report.html`.
+
+The same commands work for any binding by swapping the artifact id, for example
+`:org.openhab.binding.astro`, and several can be built at once:
+
+```
+./mvnw install -pl :org.openhab.binding.ddwrt,:org.openhab.binding.astro
+```
+
+### Memory
+
+`Maven CI Verify` uses `-T 1.5C`. On a machine with only a few GB of usable RAM, drop
+to `-T1` or no `-T`, or the JVM and the static analysis plugin will thrash. Check
+first:
+
+```
+free -g
+```
+
+### The wrapper checksum error
+
+If `./mvnw` fails with:
+
+```
+Failed to validate Maven distribution SHA-256, your Maven distribution might be compromised.
+```
+
+the download was incomplete, not tampered with: the wrapper pins both the Maven version
+and its checksum in `.mvn/wrapper/maven-wrapper.properties`. Install `unzip`, delete the
+partial cache, and retry:
+
+```
+sudo apt-get install -y unzip
+rm -rf ~/.m2/wrapper/dists/apache-maven-3.9.16
+./mvnw -v
+```
+
+## 5. Run and debug the app
+
+The distro app is a Maven project with a bnd launcher:
+
+```
+cd ~/git/openhab-distro/launch/app
+~/git/openhab-distro/mvnw -f pom.xml bnd-resolver:resolve     # after dependency changes
+~/git/openhab-distro/mvnw -f pom.xml bnd-run:run
+```
+
+For a debug session, start with `-D-runjdb=10001` and attach a JDWP client to port
+10001; the `Maven app debug` task and the `Attach to openHAB` launch configuration do
+exactly that. Do not hand-edit the generated `-runbundles` block; re-resolve instead.
+
+## 6. Coding with AI agents
+
+The `agents/` tree exists so that an assistant starts a session already knowing the
+host, the branches, and the failure modes.
+
+### Context files
+
+- `AGENTS.md` at the repository root: rules that apply everywhere - style, commit
+  trailers, safety.
+- `agents/<workspace>/AGENTS.md`: verified environment facts for one workspace -
+  toolchain versions, branch state, task gotchas, open blockers.
+- `agents/<workspace>/handoffs/YYYY-MM-DD-HHMM-<topic>.md`: session handoffs. Record
+  commands run and what failed, then fold the durable parts back into `AGENTS.md` and
+  delete the handoff.
+
+The rule that keeps this trustworthy: do not write a fact down until it has been
+observed. A context file that says "no JDK was installed at the time" is worth more
+than one that claims a build succeeded.
+
+### opencode
+
+[opencode](https://opencode.ai) is the terminal agent used with these workspaces. It
+reads `AGENTS.md` from the session directory upward, so start it inside the workspace
+folder you are working on:
+
+```
+cd ~/git/dotfiles/agents/org.openhab.binding.ddwrt
+opencode
+```
+
+Register providers and models once, then choose a model per session:
+
+```
+opencode auth login          # store a provider key (Anthropic, OpenAI, Google, ...)
+opencode models              # list the models the provider exposes
+```
+
+A repository-local `.opencode/opencode.json` pins models, loads plugins, and - the part
+that matters for multi-root workspaces - grants file access outside the session root:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-planner"],
+  "permissions": [
+    { "action": "external_directory", "resource": "~/git/openhab-addons/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "~/git/openhab-distro/*", "effect": "allow" },
+    { "action": "read", "resource": "~/git/*/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/git/openhab-addons/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/git/openhab-distro/*", "effect": "allow" }
+  ],
+  "references": {
+    "addons-ddwrt": {
+      "path": "~/git/openhab-addons/bundles/org.openhab.binding.ddwrt",
+      "description": "DD-WRT binding source"
+    }
+  }
+}
+```
+
+Without the `external_directory` entries the sibling checkouts count as external and
+reads are rejected rather than prompted. `references` only aids discovery; the
+permission list is what grants access.
+
+### Rules that keep agent changes mergeable
+
+- Let the agent run `spotless:apply` and the real build before reviewing the diff;
+  openHAB's formatter is opinionated and CI rejects drift.
+- Keep secrets and provider keys out of the repository. `99-local.sh`,
+  `.opencode/opencode.json`, and `runtime/` are host-local.
+- Commits carry `Assisted-by: <Tool>:<Model>` and `Signed-off-by:` trailers; the
+  workspaces enable `git.alwaysSignOff`.
+- Treat `rm -rf`, `rsync --delete`, and anything that touches a router or remote host
+  as confirm-before-run.
+
+VS Code with GitHub Copilot works on the same files and reads the same `AGENTS.md`
+context; the shell tasks assume the VS Code task runner either way.
+
+## 7. Quick verification
+
+```
+java -version
+~/git/openhab-addons/mvnw -v
+git -C ~/git/openhab-addons status -sb
+~/git/openhab-addons/mvnw -q -pl :org.openhab.binding.ddwrt test
+```
+
+## References
+
+- openHAB add-ons build instructions: https://github.com/openhab/openhab-addons#command-line-build
+- openHAB generic IDE setup: https://www.openhab.org/docs/developer/ide/generic.html
+- dotfiles workspace and agent context: https://github.com/ballle98/dotfiles
+- Router lab for this machine: [OpenWrt QEMU Validation on WSL](wiki/OpenWrt-QEMU-Validation-on-WSL)
+- opencode documentation: https://opencode.ai/docs
