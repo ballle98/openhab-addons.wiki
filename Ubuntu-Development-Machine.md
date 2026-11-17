@@ -171,6 +171,37 @@ rm -rf ~/.m2/wrapper/dists/apache-maven-3.9.16
 ./mvnw -v
 ```
 
+### `karaf:verify` fails to resolve ASM
+
+A build that passes spotless, checkstyle, PMD, and SpotBugs and then fails with:
+
+```
+[ERROR] Failed to execute goal org.apache.karaf.tooling:karaf-maven-plugin:...:verify
+        (karaf-feature-verification) ... Feature resolution failed for [openhab-binding-...]
+[ERROR] ... missing requirement ... osgi.wiring.package;
+        filter:="(&(osgi.wiring.package=org.objectweb.asm)(version>=9.10.0)(!(version>=10.0.0)))"
+```
+
+is almost always a stale checkout, not a broken environment. The core snapshot resolved
+from `openhab-snapshot` moves faster than the add-ons `asm.version` pin, so an old commit
+demands a newer ASM than it bundles. Confirm before touching anything else:
+
+```
+git -C ~/git/openhab-addons rev-list --count HEAD..origin/main
+grep -n "<asm.version>" ~/git/openhab-addons/pom.xml
+```
+
+If the branch is behind, fast-forward and rebuild:
+
+```
+git -C ~/git/openhab-addons fetch origin
+git -C ~/git/openhab-addons merge --ff-only origin/main
+./mvnw -pl :org.openhab.binding.ddwrt install -DskipTests
+```
+
+`-DskipChecks` does not skip this gate and `karaf-maven-plugin` exposes no skip property,
+so chasing a `-D` flag wastes time.
+
 ## 5. Run and debug the app
 
 The distro app is a Maven project with a bnd launcher:
@@ -184,6 +215,12 @@ cd ~/git/openhab-distro/launch/app
 For a debug session, start with `-D-runjdb=10001` and attach a JDWP client to port
 10001; the `Maven app debug` task and the `Attach to openHAB` launch configuration do
 exactly that. Do not hand-edit the generated `-runbundles` block; re-resolve instead.
+
+`bnd-resolver:resolve` succeeds even when the app does not contain your binding: the
+default `launch/app/pom.xml` has the binding dependency commented out and `app.bndrun`
+lists it nowhere, so the resolver happily reports success without it. Add both entries
+before starting the app, and re-resolve instead of editing the generated `-runbundles`
+block.
 
 ## 6. Coding with AI agents
 
@@ -271,6 +308,10 @@ java -version
 git -C ~/git/openhab-addons status -sb
 ~/git/openhab-addons/mvnw -q -pl :org.openhab.binding.ddwrt test
 ```
+
+On the machine this guide was written from, `./mvnw -pl :org.openhab.binding.ddwrt test`
+reports 105 tests with zero failures in 24 s, and a full
+`install -DskipTests` takes 1m26s including static analysis.
 
 ## References
 
