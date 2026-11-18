@@ -67,6 +67,33 @@ A partial clone keeps the initial download manageable while preserving history:
 git clone --filter=blob:none https://github.com/openhab/openhab-addons.git
 ```
 
+### Use the `18282-ddwrt` branch of `openhab-distro`
+
+For DD-WRT work, do **not** run the app from `openhab-distro` main. Switch to the
+`18282-ddwrt` branch, which is what makes the demo app usable for this binding:
+
+- adds `org.openhab.binding.ddwrt` to `launch/app/pom.xml` and to the `-runrequires`
+  list in `app.bndrun` (plus the UPnP/mDNS core bundles the discovery code needs)
+- turns on TRACE logging for the binding in `runtime/log4j2.xml`, so the
+  device-discovery chatter is visible in the log
+- moves the HTTP port to **18080**, so a dev instance does not collide with a real
+  openHAB on 8080
+
+```
+git -C ~/git/openhab-distro switch 18282-ddwrt
+```
+
+The branch carries two commits on top of main and is not rebased automatically, so bring
+it up to date before building:
+
+```
+git -C ~/git/openhab-distro fetch origin
+git -C ~/git/openhab-distro rebase origin/main
+```
+
+The branch has no upstream tracking configured, so `git status` will not tell you how far
+behind it is - compare against `origin/main` yourself.
+
 ## 3. The dotfiles workspace
 
 The dotfiles repository carries the editor workspaces, build tasks, and per-workspace
@@ -216,11 +243,20 @@ For a debug session, start with `-D-runjdb=10001` and attach a JDWP client to po
 10001; the `Maven app debug` task and the `Attach to openHAB` launch configuration do
 exactly that. Do not hand-edit the generated `-runbundles` block; re-resolve instead.
 
-`bnd-resolver:resolve` succeeds even when the app does not contain your binding: the
-default `launch/app/pom.xml` has the binding dependency commented out and `app.bndrun`
-lists it nowhere, so the resolver happily reports success without it. Add both entries
-before starting the app, and re-resolve instead of editing the generated `-runbundles`
-block.
+`bnd-resolver:resolve` succeeds even when the app does not contain your binding. On
+`openhab-distro` main the binding dependency in `launch/app/pom.xml` is still commented
+out and `app.bndrun` lists it nowhere, so the resolver happily reports success while the
+app starts without DD-WRT. That is the whole reason for the `18282-ddwrt` branch - check
+the app actually carries the binding before debugging a "binding missing" symptom:
+
+```
+git -C ~/git/openhab-distro rev-parse --abbrev-ref HEAD      # expect 18282-ddwrt
+grep -c ddwrt ~/git/openhab-distro/launch/app/pom.xml        # expect 1, main gives 0
+```
+
+On that branch the app listens on **18080** (`org.osgi.service.http.port` in
+`app.bndrun`), not the usual 8080. If you add more bundles, put them in both `pom.xml`
+and `-runrequires`, then re-resolve - never hand-edit the generated `-runbundles` block.
 
 ## 6. Coding with AI agents
 

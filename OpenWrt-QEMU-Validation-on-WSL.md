@@ -271,7 +271,17 @@ Build the binding from the `openhab-addons` repository root:
 mvn clean install -pl :org.openhab.binding.ddwrt
 ```
 
-The app launcher must include the binding as a runtime dependency. Add this dependency to `openhab-distro/launch/app/pom.xml` if it is not already present:
+The app launcher must include the binding as a runtime dependency. Use the `18282-ddwrt`
+branch of `openhab-distro`, which already carries it, instead of editing `main` by hand:
+
+```bash
+git -C openhab-distro switch 18282-ddwrt
+git -C openhab-distro fetch origin && git -C openhab-distro rebase origin/main
+```
+
+That branch adds the dependency below to `openhab-distro/launch/app/pom.xml`, adds the
+`-runrequires` entry further down, enables TRACE logging for the binding, and moves the
+app to port 18080. If you are on another branch, add both entries yourself:
 
 ```xml
 <dependency>
@@ -282,7 +292,8 @@ The app launcher must include the binding as a runtime dependency. Add this depe
 </dependency>
 ```
 
-Also add the binding to `-runrequires` in `openhab-distro/launch/app/app.bndrun`:
+The `18282-ddwrt` branch also carries this entry in `-runrequires` in
+`openhab-distro/launch/app/app.bndrun`; add it on any other branch:
 
 ```text
 bnd.identity;id='org.openhab.binding.ddwrt'
