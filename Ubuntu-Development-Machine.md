@@ -258,6 +258,28 @@ On that branch the app listens on **18080** (`org.osgi.service.http.port` in
 `app.bndrun`), not the usual 8080. If you add more bundles, put them in both `pom.xml`
 and `-runrequires`, then re-resolve - never hand-edit the generated `-runbundles` block.
 
+### The default port is 18080, not 8080
+
+The branch moves the default HTTP port from 8080 to **18080** so the demo app can be
+deployed on a machine that already runs openHAB - the two do not fight over the port,
+and the dev instance can talk to a real one on 8080. The UI is therefore at
+**http://localhost:18080**, and `http://localhost:8080` refusing the connection is
+expected rather than a broken build. Check what is actually listening before you start
+debugging the binding:
+
+```
+ss -ltnp | grep -E ':18080|:8080'                       # expect one java listener on 18080
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:18080/   # expect 200
+```
+
+The startup log is not a useful signal here - it prints no URL, and the bundles can all
+reach `active` while you are looking at the wrong port.
+
+`clean run` deletes `target/` but not `runtime/userdata/`, so `jsondb/users.json` can
+still hold OAuth client redirect URLs pointing at `http://localhost:8080` from before
+the port change. If login or onboarding misbehaves, run the `reset userdata` task (or
+clear `runtime/userdata/*`) and redo onboarding at 18080.
+
 ## 6. Coding with AI agents
 
 The `agents/` tree exists so that an assistant starts a session already knowing the
